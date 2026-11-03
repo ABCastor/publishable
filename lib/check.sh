@@ -364,12 +364,26 @@ publishable_check() (
   trap 'rm -f "$gitleaks_report" "$tracked_paths" "$history_paths" "$denylist_hits"' EXIT
 
   git -C "$repo" ls-files > "$tracked_paths"
+  # FILE checks scan whole files that differ from where we left the verified upstream:
+  # merge-base(HEAD, upstream head) against the working tree, so committed changes, staged
+  # additions and unstaged edits all count, and a rename scans its destination as a new file.
+  # A file equal to that base is upstream's published content, and upstream's later edits
+  # to files we never touched are not ours to publish.
+  # No merge base, or one that is not an ancestor of the verified head, keeps the whole tree.
+  # History retains its independent range, including our commits already merged upstream.
+  local file_base=""
   if [ -n "$upstream_head" ]; then
-    # Compare the complete working tree, not the merge base: staged additions and
-    # unstaged edits count, and renames scan the destination as a new file. History
-    # retains its independent range, including our commits already merged upstream.
+    file_base="$(git -C "$repo" merge-base HEAD "$upstream_head" 2>/dev/null || true)"
+    if ! [[ "$file_base" =~ ^[0-9a-f]{40,64}$ ]] \
+        || ! git -C "$repo" merge-base --is-ancestor "$file_base" "$upstream_head" 2>/dev/null; then
+      file_base=""
+    fi
+    printf 'INFO|section=REPOSITORY|file_scope=%s|file_base=%s\n' \
+      "$([ -n "$file_base" ] && printf 'changed-since-merge-base' || printf 'tree')" "${file_base:-n/a}"
+  fi
+  if [ -n "$file_base" ]; then
     if ! git -c core.quotePath=false -C "$repo" diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d \
-        "$upstream_head" -- > "$denylist_hits"; then
+        "$file_base" -- > "$denylist_hits"; then
       emit_blocking "REPOSITORY" "tree" "<publicUpstream>" "n/a" "n/a" \
         "public-upstream-diff-failed" "The upstream file comparison failed; no file exemption can be granted."
       printf '%s\n' 'AUDIT: 1 BLOCKING, 0 WARNINGS'
@@ -381,11 +395,11 @@ publishable_check() (
   # Keep the scanner's NUL-delimited path contract: Git's line-oriented output
   # quotes non-ASCII/control characters and is not a list of literal file names.
   tree_paths_z() {
-    if [ -z "$upstream_head" ]; then
+    if [ -z "$file_base" ]; then
       git -C "$repo" ls-files -z
     else
       git -C "$repo" diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d \
-        -z "$upstream_head" --
+        -z "$file_base" --
     fi
   }
 
@@ -393,7 +407,7 @@ publishable_check() (
   # (an empty argument list would scan the entire tree) and names with glob characters.
   tree_grep() {
     local file
-    if [ -z "$upstream_head" ]; then
+    if [ -z "$file_base" ]; then
       git -C "$repo" grep "$@" -- . 2>/dev/null || true
     else
       while IFS= read -r -d '' file; do
@@ -706,7 +720,7 @@ publishable_check() (
   for cfile in $contamination_targets; do
     cpath="$repo/$cfile"
     [ -f "$cpath" ] || continue
-    if [ -n "$upstream_head" ] && git -C "$repo" ls-files --error-unmatch -- "$cfile" >/dev/null 2>&1 \
+    if [ -n "$file_base" ] && git -C "$repo" ls-files --error-unmatch -- "$cfile" >/dev/null 2>&1 \
         && ! grep -Fxq -- "$cfile" "$tracked_paths"; then
       continue
     fi

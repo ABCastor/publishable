@@ -521,6 +521,41 @@ export FIXTURE_UPSTREAM_NAME=wrong/product
 check "$repo"; want_block 'mismatched upstream never grants a file exemption' REPOSITORY public-upstream-unverified
 unset FIXTURE_UPSTREAM_NAME
 
+# Upstream moves on after our base: its newer edits to files we never touched are not ours.
+mkfix upstream-moved
+g checkout -q --orphan upstream-base
+g config user.name 'Upstream Author'; g config user.email upstream@example.invalid
+printf 'token = "%s"\n' "$tok" > "$repo/upstream.txt"
+printf 'token = "%s"\n' "$tok" > "$repo/other.txt"
+commit_all 'Upstream base'
+upstream_base="$(g rev-parse HEAD)"
+printf 'Upstream later edit\n' >> "$repo/upstream.txt"
+commit_all 'Upstream moves on'
+FIXTURE_UPSTREAM_HEAD="$(g rev-parse HEAD)"
+g branch -q upstream-main
+g checkout -q -B ours "$upstream_base"
+g config user.name "$NAME"; g config user.email "$EMAIL"
+printf 'ours\n' > "$repo/ours.txt"; commit_all 'Our change'
+g config publishable.denylist "$T/denylist"
+g config publishable.publicUpstream third-party/product
+check "$repo"; want_clean 'a file only upstream changed after our base is not scanned'
+printf '\nOur edit\n' >> "$repo/other.txt"; commit_all 'Our edit of an upstream file'
+check "$repo"; want_block 'the same fake secret in a file we changed still blocks' PERSONAL_DATA repo-denylist
+g reset -q --hard HEAD~1
+g config --unset publishable.publicUpstream
+check "$repo"; want_block 'without a declared upstream the whole tree is still scanned' PERSONAL_DATA repo-denylist
+g config publishable.publicUpstream third-party/product
+export FIXTURE_UPSTREAM_NAME=wrong/product
+check "$repo"; want_block 'an unverified moved upstream fails closed' REPOSITORY public-upstream-unverified
+unset FIXTURE_UPSTREAM_NAME
+g checkout -q --orphan unrelated
+g config user.name 'Upstream Author'; g config user.email upstream@example.invalid
+g rm -rq --cached .; printf 'unrelated\n' > "$repo/unrelated.txt"; g add unrelated.txt; g commit -qm 'Unrelated upstream'
+FIXTURE_UPSTREAM_HEAD="$(g rev-parse HEAD)"
+g checkout -q -f ours; g clean -qfd
+g config user.name "$NAME"; g config user.email "$EMAIL"
+check "$repo"; want_block 'an upstream sharing no merge base keeps whole-tree file checks' PERSONAL_DATA repo-denylist
+
 mkfix denylist-quoted-path
 printf 'clean\n' > "$repo/café.txt"; commit_all 'Product file'
 printf '%s\n' "$tok" > "$T/denylist"
