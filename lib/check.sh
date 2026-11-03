@@ -368,7 +368,7 @@ publishable_check() (
     # Compare the complete working tree, not the merge base: staged additions and
     # unstaged edits count, and renames scan the destination as a new file. History
     # retains its independent range, including our commits already merged upstream.
-    if ! git -C "$repo" diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d \
+    if ! git -c core.quotePath=false -C "$repo" diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d \
         "$upstream_head" -- > "$denylist_hits"; then
       emit_blocking "REPOSITORY" "tree" "<publicUpstream>" "n/a" "n/a" \
         "public-upstream-diff-failed" "The upstream file comparison failed; no file exemption can be granted."
@@ -378,6 +378,17 @@ publishable_check() (
     LC_ALL=C sort -u "$denylist_hits" > "$tracked_paths"
   fi
 
+  # Keep the scanner's NUL-delimited path contract: Git's line-oriented output
+  # quotes non-ASCII/control characters and is not a list of literal file names.
+  tree_paths_z() {
+    if [ -z "$upstream_head" ]; then
+      git -C "$repo" ls-files -z
+    else
+      git -C "$repo" diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d \
+        -z "$upstream_head" --
+    fi
+  }
+
   # git grep has no path-list input. Literal per-file pathspecs preserve empty scope
   # (an empty argument list would scan the entire tree) and names with glob characters.
   tree_grep() {
@@ -385,10 +396,9 @@ publishable_check() (
     if [ -z "$upstream_head" ]; then
       git -C "$repo" grep "$@" -- . 2>/dev/null || true
     else
-      while IFS= read -r file; do
-        [ -n "$file" ] || continue
+      while IFS= read -r -d '' file; do
         git --literal-pathspecs -C "$repo" grep "$@" -- "$file" 2>/dev/null || true
-      done < "$tracked_paths"
+      done < <(tree_paths_z)
     fi
   }
   if git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1; then
@@ -790,7 +800,7 @@ publishable_check() (
     local dl_file hfile hline dl_commit
     dl_file="$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)/$(basename -- "$1")"
     add_input "$dl_file"
-    if ! perl -ne 'chomp; print "$_\0"' "$tracked_paths" | (cd "$repo" && perl "$engine_root/lib/denylist.pl" worktree "$dl_file") > "$denylist_hits"; then
+    if ! tree_paths_z | (cd "$repo" && perl "$engine_root/lib/denylist.pl" worktree "$dl_file") > "$denylist_hits"; then
       denylist_scan_failed "worktree"
     fi
     while IFS=$'\t' read -r hfile hline; do

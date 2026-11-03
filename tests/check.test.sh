@@ -483,6 +483,7 @@ mkfix upstream-files
 g checkout -q --orphan upstream-base
 g config user.name 'Upstream Author'; g config user.email upstream@example.invalid
 printf 'token = "%s"\n' "$tok" > "$repo/upstream.txt"
+printf 'token = "%s"\n' "$tok" > "$repo/café.txt"
 printf 'Upstream instructions\n' > "$repo/AGENTS.md"
 printf 'Co-Authored-By: Claude\n' > "$repo/credit.txt"
 commit_all 'Upstream payload'
@@ -502,6 +503,9 @@ case "$*" in
 esac
 SH
 check "$repo"; want_clean 'verified upstream-only fake secret and process files are excluded'
+printf '\nOur edit\n' >> "$repo/café.txt"
+check "$repo"; want_block 'changed upstream file with a quoted path keeps denylist coverage' PERSONAL_DATA repo-denylist
+g restore 'café.txt'
 printf '\nOur edit\n' >> "$repo/upstream.txt"
 check "$repo"; want_block 'fake secret in an unstaged changed file blocks' PERSONAL_DATA repo-denylist
 g add upstream.txt
@@ -516,6 +520,13 @@ g config publishable.publicUpstream third-party/product
 export FIXTURE_UPSTREAM_NAME=wrong/product
 check "$repo"; want_block 'mismatched upstream never grants a file exemption' REPOSITORY public-upstream-unverified
 unset FIXTURE_UPSTREAM_NAME
+
+mkfix denylist-quoted-path
+printf 'clean\n' > "$repo/café.txt"; commit_all 'Product file'
+printf '%s\n' "$tok" > "$T/denylist"
+g config publishable.denylist "$T/denylist"
+printf 'token = "%s"\n' "$tok" > "$repo/café.txt"
+check "$repo"; want_block 'whole-tree denylist keeps NUL-delimited quoted paths' PERSONAL_DATA repo-denylist
 
 # --- human report ----------------------------------------------------------------------
 mkfix human
