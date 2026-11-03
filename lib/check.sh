@@ -364,6 +364,33 @@ publishable_check() (
   trap 'rm -f "$gitleaks_report" "$tracked_paths" "$history_paths" "$denylist_hits"' EXIT
 
   git -C "$repo" ls-files > "$tracked_paths"
+  if [ -n "$upstream_head" ]; then
+    # Compare the complete working tree, not the merge base: staged additions and
+    # unstaged edits count, and renames scan the destination as a new file. History
+    # retains its independent range, including our commits already merged upstream.
+    if ! git -C "$repo" diff --no-ext-diff --no-textconv --no-renames --name-only --diff-filter=d \
+        "$upstream_head" -- > "$denylist_hits"; then
+      emit_blocking "REPOSITORY" "tree" "<publicUpstream>" "n/a" "n/a" \
+        "public-upstream-diff-failed" "The upstream file comparison failed; no file exemption can be granted."
+      printf '%s\n' 'AUDIT: 1 BLOCKING, 0 WARNINGS'
+      exit 1
+    fi
+    LC_ALL=C sort -u "$denylist_hits" > "$tracked_paths"
+  fi
+
+  # git grep has no path-list input. Literal per-file pathspecs preserve empty scope
+  # (an empty argument list would scan the entire tree) and names with glob characters.
+  tree_grep() {
+    local file
+    if [ -z "$upstream_head" ]; then
+      git -C "$repo" grep "$@" -- . 2>/dev/null || true
+    else
+      while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        git --literal-pathspecs -C "$repo" grep "$@" -- "$file" 2>/dev/null || true
+      done < "$tracked_paths"
+    fi
+  }
   if git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1; then
     # One walk: every path ever added in scope, with the newest commit that added it. Merges
     # are diffed against their automatic resolution, so a hand-resolved merge is scanned too.
@@ -669,6 +696,10 @@ publishable_check() (
   for cfile in $contamination_targets; do
     cpath="$repo/$cfile"
     [ -f "$cpath" ] || continue
+    if [ -n "$upstream_head" ] && git -C "$repo" ls-files --error-unmatch -- "$cfile" >/dev/null 2>&1 \
+        && ! grep -Fxq -- "$cfile" "$tracked_paths"; then
+      continue
+    fi
     while IFS=: read -r line _content; do
       [ -n "$line" ] || continue
       contamination_blocking=$((contamination_blocking + 1))
@@ -759,7 +790,7 @@ publishable_check() (
     local dl_file hfile hline dl_commit
     dl_file="$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd -P)/$(basename -- "$1")"
     add_input "$dl_file"
-    if ! git -C "$repo" ls-files -z 2>/dev/null | (cd "$repo" && perl "$engine_root/lib/denylist.pl" worktree "$dl_file") > "$denylist_hits"; then
+    if ! perl -ne 'chomp; print "$_\0"' "$tracked_paths" | (cd "$repo" && perl "$engine_root/lib/denylist.pl" worktree "$dl_file") > "$denylist_hits"; then
       denylist_scan_failed "worktree"
     fi
     while IFS=$'\t' read -r hfile hline; do
@@ -959,7 +990,7 @@ publishable_check() (
     quoted_file="$(printf '%q' "$file")"
     emit_remediation "AI_ATTRIBUTION" "$file" "Edit the exact flagged line and remove the attribution." \
       "vi +$line -- $quoted_file"
-  done < <(git -C "$repo" grep -n -I -i -E "$attribution_pattern" -- . 2>/dev/null || true)
+  done < <(tree_grep -n -I -i -E "$attribution_pattern")
 
   printf '%s\n' "== SECTION 5: ENV_HYGIENE =="
   if ! git -C "$repo" check-ignore -v .env >/dev/null 2>&1; then
@@ -992,7 +1023,7 @@ publishable_check() (
 
   printf '%s\n' "== SECTION 6: PUBLISH_BASICS =="
   local root_files
-  root_files="$(awk 'index($0, "/") == 0 { print }' "$tracked_paths")"
+  root_files="$(git -C "$repo" ls-files | awk 'index($0, "/") == 0 { print }')"
   if ! printf '%s\n' "$root_files" | grep -qiE '^README([._-].*)?$'; then
     basics_warnings=$((basics_warnings + 1))
     warnings_total=$((warnings_total + 1))

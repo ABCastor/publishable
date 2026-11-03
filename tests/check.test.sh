@@ -478,6 +478,45 @@ g config publish-audit.publicUpstream example-user/product
 g config publishable.publicUpstream someone/else
 check "$repo"; want_block "two different publicUpstream declarations block" REPOSITORY public-upstream-conflict
 
+# --- verified upstream file scope -----------------------------------------------------
+mkfix upstream-files
+g checkout -q --orphan upstream-base
+g config user.name 'Upstream Author'; g config user.email upstream@example.invalid
+printf 'token = "%s"\n' "$tok" > "$repo/upstream.txt"
+printf 'Upstream instructions\n' > "$repo/AGENTS.md"
+printf 'Co-Authored-By: Claude\n' > "$repo/credit.txt"
+commit_all 'Upstream payload'
+FIXTURE_UPSTREAM_HEAD="$(g rev-parse HEAD)"
+export FIXTURE_UPSTREAM_HEAD
+g config user.name "$NAME"; g config user.email "$EMAIL"
+printf '%s\n' "$tok" > "$T/denylist"
+g config publishable.denylist "$T/denylist"
+g config publishable.publicUpstream third-party/product
+cat > "$T/bin/gh" <<'SH'
+#!/bin/sh
+case "$*" in
+  *repos/third-party/product/commits/main*) printf '%s\n' "$FIXTURE_UPSTREAM_HEAD" ;;
+  *repos/third-party/product*) printf '%s\tmain\n' "${FIXTURE_UPSTREAM_NAME:-third-party/product}" ;;
+  *"--json description"*) echo 'A fixture repository used by the tests' ;;
+  *) exit 1 ;;
+esac
+SH
+check "$repo"; want_clean 'verified upstream-only fake secret and process files are excluded'
+printf '\nOur edit\n' >> "$repo/upstream.txt"
+check "$repo"; want_block 'fake secret in an unstaged changed file blocks' PERSONAL_DATA repo-denylist
+g add upstream.txt
+check "$repo"; want_block 'fake secret in a staged changed file blocks' PERSONAL_DATA repo-denylist
+commit_all 'Our edit'
+check "$repo"; want_block 'fake secret in a committed changed file blocks' PERSONAL_DATA repo-denylist
+printf 'token = "%s"\n' "$tok" > "$repo/new.txt"; commit_all 'Our new file'
+check "$repo"; want_block 'new secret is still scanned in our history' SECRETS github-pat
+g config --unset publishable.publicUpstream
+check "$repo"; want_block 'without verification whole-tree fake secret still blocks' PERSONAL_DATA repo-denylist
+g config publishable.publicUpstream third-party/product
+export FIXTURE_UPSTREAM_NAME=wrong/product
+check "$repo"; want_block 'mismatched upstream never grants a file exemption' REPOSITORY public-upstream-unverified
+unset FIXTURE_UPSTREAM_NAME
+
 # --- human report ----------------------------------------------------------------------
 mkfix human
 printf 'x\n' > "$repo/CLAUDE.md"; commit_all "Record"
