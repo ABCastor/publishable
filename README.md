@@ -50,7 +50,8 @@ A repository with no commits reports `history UNSCANNED`. There is nothing to sc
 - Secrets, from the full gitleaks ruleset, in every commit in scope.
 - Your own identifiers (the `personal-*` rules below), including inside `tests/`, `fixtures/` and `*.example.*`, where rules files usually allowlist everything.
 - Agent and process files: hand-off logs, plans, `.claude/`, `.codex/`, `.cursor/`.
-- Internal records: agent instructions such as `CLAUDE.md`, decision records under `adr/` or `decisions/`, lessons, build ledgers and drafts, in the tree and in commits not yet published.
+- Private instruction content matched by your own marker file (see below). Project instruction files such as `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` are allowed by name; their content is checked like any other tracked file.
+- Internal records: decision records under `adr/` or `decisions/`, lessons, build ledgers and drafts, in the tree and in commits not yet published.
 - Currency figures and long opaque IDs inside a hand-off log, tracked or not.
 - Terms from a denylist, in tracked files and in history (see below).
 - Locally unpublished commits whose author or committer differs from your configured public identity. Human commits already reachable from fetched remote branches retain their authorship, including GitHub web committers. AI vendors named as author or committer block throughout the history in scope, including fetched commits.
@@ -84,6 +85,18 @@ Rules catch your own identifiers. They cannot know a repository's third parties:
 
 A repository with a sibling named `<name>-data`, `<name>-private` or `<name>-private-data` was probably built from private records, so for it a missing denylist blocks instead of warning.
 
+### Private instruction markers
+
+A project's instructions for contributors' coding agents are part of the product and may be published. Your own private agent instructions are different: they can reveal personal rules, paths or operating details wherever they appear and whatever the file is called. To catch those, set `private_instruction_markers` in the config to a file kept outside every publishable repository.
+
+The marker file contains one literal phrase per line. Matching is case-insensitive and does not interpret regular expressions. Blank lines and lines whose first non-space character is `#` are ignored. Every tracked file in the working tree and every file version added or changed in the unpublished history range is scanned. A hit blocks with `private-instructions`, reporting the file, line, commit where applicable, and a numeric marker id. Neither the marker phrase nor the matched text is printed.
+
+```ini
+private_instruction_markers=~/.config/publishable/private-instruction-markers
+```
+
+The engine ships no markers. An unset, missing, unreadable or empty marker file switches this rule off and emits a warning. Keep the marker file private: it lists phrases from the instructions you do not want to publish.
+
 ### Config
 
 `~/.config/publishable/config` holds one `key=value` per line. A leading `~` means your home folder.
@@ -100,6 +113,7 @@ A repository with a sibling named `<name>-data`, `<name>-private` or `<name>-pri
 | `legal_identity_paths`, `legal_identity_rules` | Opt-in legal-notice paths and name/handle rule ids, separated by spaces. Only findings entirely inside a plain-text `<p data-legal-identity>...</p>` can pass. See below. |
 | `own_identity_pattern` | A regular expression for your identities, used by `publicUpstream` below. |
 | `checks_dir` | Your own checks. Default: `checks.d` next to the config. |
+| `private_instruction_markers` | A private file of literal phrases identifying your own agent instructions. One phrase per line, case-insensitive. Empty or missing configuration disables the rule with a warning. |
 
 ### Legal notices
 

@@ -38,10 +38,11 @@ publishable_check() (
   local exempt_identities="$PUBLISHABLE_CONFIG_EXEMPT_IDENTITIES"
   local legal_identity_paths="$PUBLISHABLE_CONFIG_LEGAL_IDENTITY_PATHS"
   local legal_identity_rules="$PUBLISHABLE_CONFIG_LEGAL_IDENTITY_RULES"
+  local private_instruction_markers="$PUBLISHABLE_CONFIG_PRIVATE_INSTRUCTION_MARKERS"
   local checks_dir="${PUBLISHABLE_CONFIG_CHECKS_DIR:-${config_file%/*}/checks.d}"
   local code_roots_raw="${PUBLISHABLE_CODE_ROOTS:-$PUBLISHABLE_CONFIG_CODE_ROOTS}"
 
-  local secrets_blocking=0 process_blocking=0 contamination_blocking=0
+  local secrets_blocking=0 process_blocking=0 process_warnings=0 contamination_blocking=0
   local personal_blocking=0 personal_warnings=0 attribution_blocking=0
   local env_blocking=0 basics_warnings=0 basics_blocking=0
   local blocking_total=0 warnings_total=0
@@ -158,6 +159,7 @@ publishable_check() (
   }
   add_input "$config_file"
   add_input "$personal_config"
+  [ -z "$private_instruction_markers" ] || add_input "$private_instruction_markers"
   add_input "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/config"
   add_input "$repo/.publish-denylist"
   local extra
@@ -356,12 +358,13 @@ publishable_check() (
       "$(git -C "$repo" rev-list --count "${history_revs[@]}")"
   fi
 
-  local gitleaks_report tracked_paths history_paths denylist_hits
+  local gitleaks_report tracked_paths history_paths denylist_hits private_instruction_hits
   gitleaks_report="$(mktemp "${TMPDIR:-/tmp}/publishable-gitleaks.XXXXXX")"
   tracked_paths="$(mktemp "${TMPDIR:-/tmp}/publishable-tracked.XXXXXX")"
   history_paths="$(mktemp "${TMPDIR:-/tmp}/publishable-history.XXXXXX")"
   denylist_hits="$(mktemp "${TMPDIR:-/tmp}/publishable-denylist-hits.XXXXXX")"
-  trap 'rm -f "$gitleaks_report" "$tracked_paths" "$history_paths" "$denylist_hits"' EXIT
+  private_instruction_hits="$(mktemp "${TMPDIR:-/tmp}/publishable-private-instructions.XXXXXX")"
+  trap 'rm -f "$gitleaks_report" "$tracked_paths" "$history_paths" "$denylist_hits" "$private_instruction_hits"' EXIT
 
   git -C "$repo" ls-files > "$tracked_paths"
   # FILE checks scan whole files that differ from where we left the verified upstream:
@@ -641,7 +644,7 @@ publishable_check() (
   is_process_path() {
     local path="$1" base="${1##*/}"
     case "$base" in
-      CHANGES.log|PLAN.md|HANDOFF.md|STATE.md|AGENTS.md|TODO.md|NOTES.md|SCRATCH*) return 0 ;;
+      CHANGES.log|PLAN.md|HANDOFF.md|STATE.md|TODO.md|NOTES.md|SCRATCH*) return 0 ;;
     esac
     case "/$path/" in
       */.claude/*|*/.codex/*|*/.cursor/*) return 0 ;;
@@ -649,12 +652,12 @@ publishable_check() (
     return 1
   }
 
-  # Records of how and why the work was made: agent instructions, ledgers, lessons, drafts and
-  # decision records. The published repository holds the product only.
+  # Records of how and why the work was made: ledgers, lessons, drafts and decision records.
+  # Contributor instruction files are product files; private instructions are caught by content below.
   is_internal_record_path() {
     local path="$1" base="${1##*/}"
     case "$base" in
-      CLAUDE.md|GEMINI.md|BUILD-LEDGER.md|LESSONS.md|lessons.md|ERRORS.log|*.draft.md) return 0 ;;
+      BUILD-LEDGER.md|LESSONS.md|lessons.md|ERRORS.log|*.draft.md) return 0 ;;
     esac
     case "/$path" in
       */adr/*|*/decisions/*) return 0 ;;
@@ -708,6 +711,52 @@ publishable_check() (
       "git -C \"$repo\" log --oneline -- $quoted_path"
   done < <(git -C "$repo" log "${record_revisions[@]}" -m --no-renames --diff-filter=d --name-only --format= -- 2>/dev/null \
     | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u || true)
+
+  # Project instruction files are publishable, but a user's own private instructions are not.
+  # Match configured literal phrases by content in the tree and every file version added or
+  # changed in the unpublished range. Report only the numeric marker id, never its text.
+  local private_marker_commit private_marker_id
+  if [ -n "$private_instruction_markers" ] && [ -r "$private_instruction_markers" ] \
+      && grep -Eq '^[[:space:]]*[^#[:space:]]' "$private_instruction_markers"; then
+    if ! (cd "$repo" && tree_paths_z | perl "$engine_root/lib/private-instructions.pl" worktree "$private_instruction_markers") > "$private_instruction_hits"; then
+      process_blocking=$((process_blocking + 1))
+      blocking_total=$((blocking_total + 1))
+      emit_blocking "PROCESS_REVEAL" "tree" "<private-instruction-scan>" "n/a" "HEAD" \
+        "private-instructions-scan-failed" "The private-instruction tree scan failed; treat the tracked files as unchecked."
+    else
+      while IFS=$'\t' read -r path line private_marker_id; do
+        [ -n "$path" ] || continue
+        process_blocking=$((process_blocking + 1))
+        blocking_total=$((blocking_total + 1))
+        emit_blocking "PROCESS_REVEAL" "tree" "$path" "$line" "HEAD" "private-instructions" \
+          "Private-instruction marker $private_marker_id is present; remove the private instruction content before publishing."
+        quoted_path="$(printf '%q' "$path")"
+        emit_remediation "PROCESS_REVEAL" "$path" "Edit the flagged line to remove the private instruction content." \
+          "vi +$line -- $quoted_path"
+      done < "$private_instruction_hits"
+    fi
+    if ! perl "$engine_root/lib/private-instructions.pl" history "$private_instruction_markers" "$repo" "${record_revisions[@]}" > "$private_instruction_hits"; then
+      process_blocking=$((process_blocking + 1))
+      blocking_total=$((blocking_total + 1))
+      emit_blocking "PROCESS_REVEAL" "unpublished-history" "<private-instruction-scan>" "n/a" "n/a" \
+        "private-instructions-scan-failed" "The private-instruction history scan failed; treat changed files as unchecked."
+    else
+      while IFS=$'\t' read -r path line private_marker_commit private_marker_id; do
+        [ -n "$path" ] || continue
+        process_blocking=$((process_blocking + 1))
+        blocking_total=$((blocking_total + 1))
+        emit_blocking "PROCESS_REVEAL" "unpublished-history" "$path" "$line" "$private_marker_commit" \
+          "private-instructions" "Private-instruction marker $private_marker_id is present in a changed file in unpublished history."
+        history_remediation "PROCESS_REVEAL" "$path"
+      done < "$private_instruction_hits"
+    fi
+  else
+    process_warnings=$((process_warnings + 1))
+    warnings_total=$((warnings_total + 1))
+    emit_warning "PROCESS_REVEAL" \
+      "Private-instruction content checking is off: private_instruction_markers is unset, missing, unreadable or has no markers." \
+      "Set private_instruction_markers in $config_file to a readable file with one literal marker phrase per line."
+  fi
 
   printf '%s\n' "== SECTION 2b: CROSS_CONTAMINATION =="
   # Hand-off and planning files in the working tree (untracked included) must hold pointers,
@@ -1152,7 +1201,7 @@ publishable_check() (
 
   printf '%s\n' "== SUMMARY =="
   printf 'SUMMARY|section=SECRETS|blocking=%d|warnings=0\n' "$secrets_blocking"
-  printf 'SUMMARY|section=PROCESS_REVEAL|blocking=%d|warnings=0\n' "$process_blocking"
+  printf 'SUMMARY|section=PROCESS_REVEAL|blocking=%d|warnings=%d\n' "$process_blocking" "$process_warnings"
   printf 'SUMMARY|section=CROSS_CONTAMINATION|blocking=%d|warnings=0\n' "$contamination_blocking"
   printf 'SUMMARY|section=PERSONAL_DATA|blocking=%d|warnings=%d\n' "$personal_blocking" "$personal_warnings"
   printf 'SUMMARY|section=AI_ATTRIBUTION|blocking=%d|warnings=0\n' "$attribution_blocking"

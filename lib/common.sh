@@ -56,6 +56,7 @@ publishable_load_config() {
   PUBLISHABLE_CONFIG_EXEMPT_IDENTITIES=""
   PUBLISHABLE_CONFIG_LEGAL_IDENTITY_PATHS=""
   PUBLISHABLE_CONFIG_LEGAL_IDENTITY_RULES=""
+  PUBLISHABLE_CONFIG_PRIVATE_INSTRUCTION_MARKERS=""
 
   [ -f "$config_file" ] || return 0
 
@@ -83,6 +84,7 @@ publishable_load_config() {
       exempt_identities) PUBLISHABLE_CONFIG_EXEMPT_IDENTITIES="$value" ;;
       legal_identity_paths) PUBLISHABLE_CONFIG_LEGAL_IDENTITY_PATHS="$value" ;;
       legal_identity_rules) PUBLISHABLE_CONFIG_LEGAL_IDENTITY_RULES="$value" ;;
+      private_instruction_markers) PUBLISHABLE_CONFIG_PRIVATE_INSTRUCTION_MARKERS="$(publishable_expand_home "$value")" ;;
       *)
         printf 'WARNING: ignoring unknown key %s in %s\n' "$key" "$config_file" >&2
         ;;

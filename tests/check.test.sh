@@ -274,9 +274,9 @@ check --all-refs "$repo"; want_block "--all-refs still scans inherited human sec
 
 # BR-PUB-HUMAN
 mk_incoming incoming-record
-printf 'record\n' > "$peer/CLAUDE.md"
+printf 'record\n' > "$peer/BUILD-LEDGER.md"
 git -C "$peer" add -A; git -C "$peer" commit -qm "Add record"
-git -C "$peer" rm -q CLAUDE.md; git -C "$peer" commit -qm "Remove record"
+git -C "$peer" rm -q BUILD-LEDGER.md; git -C "$peer" commit -qm "Remove record"
 fetch_incoming
 check "$repo"; want_block "human authorship exemption does not narrow the record scan" PROCESS_REVEAL internal-record-in-history
 check --all-refs "$repo"; want_block "--all-refs still scans fetched human records" PROCESS_REVEAL internal-record-in-history
@@ -294,6 +294,43 @@ g rm -rq --cached CLAUDE.md docs .claude CHANGES.log; g commit -qm "Untrack"
 check "$repo"
 want_block "internal record in unpublished history" PROCESS_REVEAL internal-record-in-history
 want_block "process file in history" PROCESS_REVEAL process-file-in-history
+
+# --- contributor instructions and private-instruction markers --------------------------
+mkfix contributor-instructions
+printf 'Run the project tests before submitting a change.\n' > "$repo/AGENTS.md"
+printf 'Use the documented project commands.\n' > "$repo/CLAUDE.md"
+printf 'Follow the repository style.\n' > "$repo/GEMINI.md"
+commit_all "Contributor instructions"
+check "$repo"; want_clean "contributor AGENTS, CLAUDE and GEMINI files pass"
+markers="$T/private-instruction-markers"
+printf '# private marker fixture\nLiteral [private phrase]\n' > "$markers"
+write_config "private_instruction_markers=$markers"
+check "$repo"; want_clean "configured markers do not block ordinary contributor instructions"
+grep -q "^input=[0-9a-f]\{64\} $markers$" "$(stamp_of "$repo")" && ok "stamp records the private marker file" || bad "stamp records the private marker file"
+printf 'ordinary product text\n' > "$repo/product.md"
+printf 'prefix literal [PRIVATE phrase] suffix\n' > "$repo/notes.txt"
+commit_all "Product notes"
+check "$repo"; want_block "a configured marker in any tracked file blocks" PROCESS_REVEAL private-instructions
+printf '%s\n' "$out" | grep -q 'scope=tree|file=notes.txt|line=1|.*description=Private-instruction marker 1 ' \
+  && ok "marker finding reports file, line and numeric id" || bad "marker finding reports file, line and numeric id" "$out"
+printf '%s\n' "$out" | grep -qiF 'literal [private phrase]' && bad "marker text is never printed" || ok "marker text is never printed"
+g rm -q notes.txt; commit_all "Remove marker"
+check "$repo"; want_block "a marker in an added or changed unpublished file blocks in history" PROCESS_REVEAL private-instructions
+printf '%s\n' "$out" | grep -q 'scope=unpublished-history|file=notes.txt|line=1|' \
+  && ok "history marker finding reports file and line" || bad "history marker finding reports file and line" "$out"
+write_config "private_instruction_markers=$T/missing-markers"
+check "$repo"; want_clean "a missing marker file switches the content rule off"
+printf '%s\n' "$out" | grep -q '^WARNING|section=PROCESS_REVEAL|.*Private-instruction content checking is off' \
+  && ok "missing marker config warns" || bad "missing marker config warns" "$out"
+printf '# comments only\n\n' > "$T/empty-markers"
+write_config "private_instruction_markers=$T/empty-markers"
+check "$repo"; want_clean "an empty marker file switches the content rule off"
+printf '%s\n' "$out" | grep -q '^WARNING|section=PROCESS_REVEAL|.*Private-instruction content checking is off' \
+  && ok "empty marker config warns" || bad "empty marker config warns" "$out"
+write_config
+check "$repo"; want_clean "an unset marker config switches the content rule off"
+printf '%s\n' "$out" | grep -q '^WARNING|section=PROCESS_REVEAL|.*Private-instruction content checking is off' \
+  && ok "unset marker config warns" || bad "unset marker config warns" "$out"
 
 # --- hand-off payload ------------------------------------------------------------------
 mkfix handoff
@@ -565,7 +602,7 @@ check "$repo"; want_block 'whole-tree denylist keeps NUL-delimited quoted paths'
 
 # --- human report ----------------------------------------------------------------------
 mkfix human
-printf 'x\n' > "$repo/CLAUDE.md"; commit_all "Record"
+printf 'x\n' > "$repo/BUILD-LEDGER.md"; commit_all "Record"
 out="$("$cli" check --format human "$repo" 2>&1)"; rc=$?
 printf '%s\n' "$out" | grep -q 'VERDICT: DO NOT PUBLISH' && printf '%s\n' "$out" | grep -q 'WORKING TREE: 1 blocking' \
   && ok "human report gives the verdict" || bad "human report gives the verdict" "$out"
