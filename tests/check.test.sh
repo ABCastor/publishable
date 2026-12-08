@@ -522,7 +522,7 @@ g config user.name 'Upstream Author'; g config user.email upstream@example.inval
 printf 'token = "%s"\n' "$tok" > "$repo/upstream.txt"
 printf 'token = "%s"\n' "$tok" > "$repo/café.txt"
 printf 'Upstream instructions\n' > "$repo/AGENTS.md"
-printf 'Co-Authored-By: Claude\n' > "$repo/credit.txt"
+printf 'Co-Authored-By: %s\n' "$ai_name" > "$repo/credit.txt"
 commit_all 'Upstream payload'
 FIXTURE_UPSTREAM_HEAD="$(g rev-parse HEAD)"
 export FIXTURE_UPSTREAM_HEAD
